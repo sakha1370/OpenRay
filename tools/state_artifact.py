@@ -15,6 +15,9 @@ from pathlib import Path
 
 from openray.storage import restore_backup
 
+MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024
+MAX_CHECKPOINT_BYTES = 4 * 1024**3
+
 
 def restore(destination: Path):
     repository = os.environ["GITHUB_REPOSITORY"]
@@ -60,8 +63,8 @@ def restore(destination: Path):
         with urllib.request.urlopen(url, timeout=60) as response:
             while chunk := response.read(1024 * 1024):
                 size += len(chunk)
-                if size > 512 * 1024 * 1024:
-                    raise ValueError("checkpoint archive exceeds limit")
+                if size > MAX_ARCHIVE_BYTES:
+                    raise ValueError(f"checkpoint archive exceeds limit ({size} > {MAX_ARCHIVE_BYTES})")
                 digest.update(chunk)
                 compressed.write(chunk)
         if selected.get("digest") and selected["digest"] != "sha256:" + digest.hexdigest():
@@ -70,8 +73,8 @@ def restore(destination: Path):
         checkpoint = Path(directory) / "checkpoint.sqlite3"
         with zipfile.ZipFile(compressed) as archive:
             info = archive.getinfo("checkpoint.sqlite3")
-            if info.file_size > 2 * 1024**3:
-                raise ValueError("checkpoint exceeds limit")
+            if info.file_size > MAX_CHECKPOINT_BYTES:
+                raise ValueError(f"checkpoint exceeds limit ({info.file_size} > {MAX_CHECKPOINT_BYTES})")
             with archive.open(info) as member, checkpoint.open("wb") as target:
                 shutil.copyfileobj(member, target, 1024 * 1024)
         with closing(sqlite3.connect(checkpoint.as_uri() + "?immutable=1", uri=True)) as check:

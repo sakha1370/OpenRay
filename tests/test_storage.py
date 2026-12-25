@@ -379,6 +379,159 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(aliases, [listed.uri])
         self.assertEqual(self.store.db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
 
+    def test_excess_aliases_per_proxy_are_capped(self):
+        listed = parse_uri(VLESS.replace("example.com", "capped.test"))
+        self.store.add(listed)
+        self.store.add(parse_uri(listed.uri + "#dup"))
+        extras = [parse_uri(f"{listed.uri}?telegram={tag}") for tag in ("a", "b", "c", "d")]
+        for extra in extras:
+            self.store.add(extra)
+        dry = maintain(self.store, 90, apply=False, max_aliases_per_proxy=2)
+        self.assertEqual((dry["remark_aliases_to_drop"], dry["excess_aliases_to_drop"]), (1, 3))
+        applied = maintain(self.store, 90, apply=True, max_aliases_per_proxy=2)
+        self.assertEqual((applied["remark_aliases_to_drop"], applied["excess_aliases_to_drop"]), (1, 3))
+        remaining = {
+            r[0] for r in self.store.db.execute("SELECT uri FROM alias WHERE proxy_id=?", (listed.identity,))
+        }
+        self.assertEqual(remaining, {listed.uri, extras[-1].uri})
+        self.assertEqual(self.store.db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+        self.assertEqual(self.store.db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_emergency_compaction_sheds_caches_without_losing_accepted_state(self):
+        member = parse_uri(VLESS.replace("example.com", "member.test"))
+        candidate = parse_uri(VLESS.replace("example.com", "candidate.test"))
+        self.store.add(member, accepted=True)
+        self.store.add(candidate)
+        now = time.time()
+        self.store.observe(
+            "g-ok", "r", member, "global", "connectivity", Observation(Outcome.SUCCESS), now=now
+        )
+        self.store.observe("s-ok", "r", member, "global", "aistudio", Observation(Outcome.SUCCESS), now=now)
+        self.store.observe("m-ok", "r", member, "mci", "connectivity", Observation(Outcome.SUCCESS), now=now)
+        with self.store.transaction() as db:
+            db.execute(
+                "INSERT INTO source(url,etag,modified,body,fetched,outcome) VALUES(?,?,?,?,?,'success')",
+                ("https://example.test/sub", "e", "m", b"x" * (3 * 512 * 1024), now),
+            )
+        report = maintain(self.store, 90, apply=True, max_database_mb=1)
+        self.assertIn("shed_caches", report["compaction_stages"])
+        self.assertNotIn("prune_retired", report["compaction_stages"])
+        self.assertLessEqual(report["database_bytes_after"], 1024 * 1024)
+        self.assertIsNone(self.store.db.execute("SELECT body FROM source").fetchone()[0])
+        self.assertEqual(
+            self.store.db.execute("SELECT count(*) FROM observation WHERE context='global'").fetchone()[0], 0
+        )
+        self.assertEqual(
+            self.store.db.execute(
+                "SELECT count(*) FROM alias WHERE proxy_id=?", (candidate.identity,)
+            ).fetchone()[0],
+            0,
+        )
+        proxies, scores, health = self.store.view()
+        self.assertEqual([p.identity for p in proxies], [member.identity])
+        self.assertEqual(scores[member.identity]["global"], 1)
+        self.assertEqual(scores[member.identity]["mci"], 1)
+        targets = {(h["context"], h["target"], h["outcome"]) for h in health}
+        self.assertIn(("global", "aistudio", "success"), targets)
+        self.assertIn(("mci", "connectivity", "success"), targets)
+
+    def test_emergency_compaction_prunes_retired_and_candidates_while_preserving_accepted_and_regional(self):
+        member = parse_uri(VLESS.replace("example.com", "accepted.test"))
+        regional = parse_uri(VLESS.replace("example.com", "regional.test"))
+        now = time.time()
+        self.store.add(member, accepted=True)
+        self.store.add(regional)
+        self.store.observe(
+            "g-ok", "r", member, "global", "connectivity", Observation(Outcome.SUCCESS), now=now
+        )
+        self.store.observe("s-ok", "r", member, "global", "aistudio", Observation(Outcome.SUCCESS), now=now)
+        self.store.observe(
+            "r-ok", "r", regional, "mci", "connectivity", Observation(Outcome.SUCCESS), now=now
+        )
+        pad = "a" * 2048
+        retired_rows = [
+            parse_uri(f"{VLESS.replace('example.com', f'r{i}.test')}?pad={pad}") for i in range(700)
+        ]
+        with self.store.transaction() as db:
+            for proxy in retired_rows:
+                self.store.add(proxy, db=db)
+                db.execute(
+                    "INSERT INTO health(proxy_id,context,target,version,next_due,outcome,observed_at) "
+                    "VALUES(?,'global','connectivity',1,?,'proxy_failure',?)",
+                    (proxy.identity, RETIRED, now),
+                )
+        report = maintain(self.store, 90, apply=True, max_database_mb=1)
+        self.assertIn("shed_caches", report["compaction_stages"])
+        self.assertIn("prune_retired", report["compaction_stages"])
+        self.assertLessEqual(report["database_bytes_after"], 1024 * 1024)
+        remaining = {r[0] for r in self.store.db.execute("SELECT id FROM proxy")}
+        self.assertEqual(remaining, {member.identity, regional.identity})
+        proxies, scores, health = self.store.view()
+        self.assertEqual([p.identity for p in proxies], [member.identity])
+        self.assertEqual(scores[member.identity]["global"], 1)
+        self.assertEqual(scores[regional.identity]["mci"], 1)
+        targets = {(h["context"], h["target"], h["outcome"]) for h in health}
+        self.assertIn(("global", "aistudio", "success"), targets)
+        self.assertIn(("mci", "connectivity", "success"), targets)
+        self.assertEqual(self.store.db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+        self.assertEqual(self.store.db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_state_artifact_limits(self):
+        import io
+        import os
+        import urllib.error
+        import zipfile
+        from unittest.mock import patch
+
+        from tools import state_artifact
+
+        self.assertEqual(state_artifact.MAX_ARCHIVE_BYTES, 1024 * 1024 * 1024)
+        self.assertEqual(state_artifact.MAX_CHECKPOINT_BYTES, 4 * 1024**3)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("checkpoint.sqlite3", b"x" * 100)
+        zip_bytes = buf.getvalue()
+
+        class FakeResponse(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.close()
+
+        class FakeOpener:
+            def open(self, req, timeout=30):
+                raise urllib.error.HTTPError(
+                    req.full_url, 302, "Found", {"Location": "https://example.test/artifact.zip"}, None
+                )
+
+        def fake_urlopen(target, timeout=30):
+            url = target.full_url if hasattr(target, "full_url") else target
+            if "actions/artifacts?" in url:
+                return FakeResponse(
+                    json.dumps(
+                        {
+                            "artifacts": [
+                                {
+                                    "id": 1,
+                                    "expired": False,
+                                    "workflow_run": {"head_branch": "main"},
+                                }
+                            ]
+                        }
+                    ).encode()
+                )
+            return FakeResponse(zip_bytes)
+
+        with (
+            patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t"}),
+            patch.object(state_artifact, "MAX_CHECKPOINT_BYTES", 50),
+            patch("urllib.request.urlopen", side_effect=fake_urlopen),
+            patch("urllib.request.build_opener", return_value=FakeOpener()),
+        ):
+            with self.assertRaisesRegex(ValueError, "checkpoint exceeds limit"):
+                state_artifact.restore(self.root / "restored.sqlite3")
+
     def test_schema_upgrade_starts_the_unlisted_grace(self):
         self.store.add(self.proxy)
         with self.store.transaction() as db:

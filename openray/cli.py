@@ -60,6 +60,8 @@ def parser() -> argparse.ArgumentParser:
             q.add_argument("--retention-days", type=int, default=90)
             q.add_argument("--observation-days", type=int, default=3)
             q.add_argument("--unlisted-days", type=int, default=3)
+            q.add_argument("--max-aliases", type=int, default=2)
+            q.add_argument("--max-database-mb", type=int, default=1536)
     return p
 
 
@@ -214,6 +216,8 @@ def main(argv: list[str] | None = None) -> int:
                     args.apply,
                     observation_days=args.observation_days,
                     unlisted_days=args.unlisted_days,
+                    max_aliases_per_proxy=args.max_aliases,
+                    max_database_mb=args.max_database_mb,
                 )
                 print(json_text(report), end="")
         return 0
