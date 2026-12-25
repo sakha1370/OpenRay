@@ -64,6 +64,29 @@ curl -s https://raw.githubusercontent.com/sakha1370/OpenRay/refs/heads/main/outp
 
 ### 📱 Popular Clients
 
+**v2rayN:** Open **Subscription Group → Subscription group settings**, add a group,
+and paste the HTTPS URL of `output/v2rayn.txt` into its URL field:
+
+```text
+https://raw.githubusercontent.com/sakha1370/OpenRay/refs/heads/main/output/v2rayn.txt
+```
+
+Save it, then choose **Subscription Group → Update subscriptions without proxy**
+(or **with proxy** if GitHub is only reachable through your current proxy).
+
+The complete `all_valid_proxies.txt` collection also works when added by its HTTPS
+URL as a subscription, but v2rayN skips unsupported URI protocols. Pasting that
+file's contents through **Import from clipboard** makes v2rayN treat its `http://`
+proxy entries as subscription URLs, causing the warning **“Please do not use the
+insecure HTTP protocol subscription address”** and potentially adding unwanted
+subscription groups. Remove any groups accidentally created with proxy IPs as
+their URLs.
+
+`output/v2rayn.txt` contains only protocols handled by v2rayN's share-link parser;
+it excludes HTTP/HTTPS, SSR, Hysteria v1 and Juicity. Protocol omissions are listed
+in `output/conversion_report.json`. The collector generates this file with each
+snapshot; it becomes available at the URL above after publication.
+
 <div align="center">
 <table>
 <tr>

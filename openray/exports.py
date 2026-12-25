@@ -18,6 +18,28 @@ from .storage import SCHEMA_VERSION, Store, file_sha256
 from .validation import SITE_TARGETS
 from .yamlio import dump_yaml
 
+# v2rayN's share-link parser treats HTTP(S) URLs as subscriptions during clipboard import.
+# It also has no share-link adapters for SSR, Hysteria v1 or Juicity.
+V2RAYN_SCHEMES = frozenset({"vmess", "vless", "trojan", "ss", "socks", "hysteria2", "tuic", "wireguard"})
+
+
+def v2rayn_subscription(proxies: Iterable[Proxy]) -> tuple[str, list[dict]]:
+    uris, omissions = [], []
+    for proxy in proxies:
+        if proxy.scheme in V2RAYN_SCHEMES:
+            # Normalize aliases (socks5, hy2, wg) and scheme case for v2rayN's prefix checks.
+            uris.append(proxy.scheme + "://" + proxy.uri.split("://", 1)[1])
+        else:
+            omissions.append(
+                {
+                    "id": proxy.identity,
+                    "scheme": proxy.scheme,
+                    "format": "v2rayn",
+                    "reason": "protocol has no v2rayN share-link adapter",
+                }
+            )
+    return lines_text(uris), omissions
+
 
 def rank(proxies: list[Proxy], scores: dict, context: str) -> list[Proxy]:
     def key(p):
@@ -69,6 +91,8 @@ def build_snapshot(
         files[name] = content.encode("utf-8")
 
     write("output/all_valid_proxies.txt", lines_text(p.uri for p in proxies))
+    v2rayn, v2rayn_omissions = v2rayn_subscription(proxies)
+    write("output/v2rayn.txt", v2rayn)
     write("output/main_top100_checked.txt", lines_text(p.uri for p in rank(proxies, scores, "global")))
     if local:
         locally_valid = {
@@ -150,7 +174,7 @@ def build_snapshot(
     sing_template = json.loads(
         (sing_path if sing_path.exists() else assets / "singbox-template.json").read_text(encoding="utf-8")
     )
-    reports = {}
+    reports = {"output/v2rayn.txt": v2rayn_omissions}
     for prefix, collection in conversions:
         clash, sing, report = convert(
             collection,
