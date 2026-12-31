@@ -48,6 +48,8 @@ SINGBOX_SS_METHODS = XRAY_SS_METHODS | {
 MIHOMO_SS_METHODS = SINGBOX_SS_METHODS | {"chacha20"}
 # Xray rejects REALITY over other transports; sing-box can still represent them.
 XRAY_REALITY_NETWORKS = {"raw", "xhttp", "grpc"}
+# mihomo v1.19.16 accepts only "salamander" for Hysteria2 obfs; sing-box v1.14.1 also supports "gecko".
+MIHOMO_HYSTERIA2_OBFS = {"salamander"}
 COMMON_PARAMS = {
     "type",
     "path",
@@ -222,6 +224,14 @@ def tls_options(p: Proxy) -> dict | None:
     return tls
 
 
+def hysteria_mbps(p: Proxy) -> tuple[int, int]:
+    up = int(p.get("upmbps", "100"))
+    down = int(p.get("downmbps", "100"))
+    if up <= 0 or down <= 0:
+        raise ValueError("Hysteria bandwidth must be positive")
+    return up, down
+
+
 def singbox_outbound(p: Proxy) -> dict:
     supported_params(p)
     kind = {"ss": "shadowsocks", "socks": "socks", "https": "http", "wireguard": "wireguard"}.get(
@@ -268,10 +278,11 @@ def singbox_outbound(p: Proxy) -> dict:
                 raise Unsupported("Hysteria2 obfs requires a password")
             ob["obfs"] = {"type": p.get("obfs"), "password": p.get("obfs-password", p.get("obfsPassword"))}
     elif p.scheme == "hysteria":
+        up, down = hysteria_mbps(p)
         ob.update(
             auth_str=p.get("auth", p.username),
-            up_mbps=int(p.get("upmbps", "100")),
-            down_mbps=int(p.get("downmbps", "100")),
+            up_mbps=up,
+            down_mbps=down,
         )
         if p.get("obfs"):
             ob["obfs"] = p.get("obfs")
@@ -538,11 +549,12 @@ def clash_proxy(p: Proxy) -> dict:
             },
         )
     elif p.scheme == "hysteria":
+        up, down = hysteria_mbps(p)
         ob.update(
             **{
                 "auth-str": p.get("auth", p.username),
-                "up": p.get("upmbps", "100"),
-                "down": p.get("downmbps", "100"),
+                "up": str(up),
+                "down": str(down),
             }
         )
     elif p.scheme == "wireguard":
@@ -607,9 +619,12 @@ def clash_proxy(p: Proxy) -> dict:
         else:
             raise Unsupported("mihomo transport unsupported")
     if p.scheme == "hysteria2" and p.get("obfs"):
+        obfs = p.get("obfs")
+        if obfs not in MIHOMO_HYSTERIA2_OBFS:
+            raise Unsupported("mihomo supports only salamander Hysteria2 obfs")
         if not p.get("obfs-password", p.get("obfsPassword")):
             raise Unsupported("mihomo requires the Hysteria2 obfs password")
-        ob.update(obfs=p.get("obfs"), **{"obfs-password": p.get("obfs-password", p.get("obfsPassword"))})
+        ob.update(obfs=obfs, **{"obfs-password": p.get("obfs-password", p.get("obfsPassword"))})
     return ob
 
 

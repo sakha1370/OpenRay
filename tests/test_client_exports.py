@@ -128,3 +128,56 @@ class ClientExportTests(unittest.IsolatedAsyncioTestCase):
             results = await validate_clients_async(snapshot, CORES.singbox, CORES.mihomo)
             self.assertEqual(len(results), 14)
             self.assertTrue(all(r["valid"] for r in results), results)
+
+    async def test_hysteria2_gecko_and_hysteria_speeds_pass_client_gates(self):
+        gecko = parse_uri("hysteria2://secret@example.test:443?obfs=gecko&obfs-password=pw&sni=example.test")
+        proxies = [
+            gecko,
+            parse_uri(
+                "hysteria2://secret@example.test:444?obfs=salamander&obfs-password=pw&sni=example.test"
+            ),
+            parse_uri("hysteria://example.test:443?auth=secret&upmbps=%2B50&downmbps=100"),
+            parse_uri("hysteria://example.test:444?auth=secret&upmbps=-5&downmbps=100"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            templates = root / "src/converter"
+            templates.mkdir(parents=True)
+            clash, sing, _ = convert([])
+            (templates / "config.yaml").write_text(json.dumps(clash), encoding="utf-8")
+            (templates / "singbox.json").write_text(json.dumps(sing), encoding="utf-8")
+            with Store(root / "state.sqlite3") as store:
+                for proxy in proxies:
+                    store.add(proxy, accepted=True)
+                snapshot = build_snapshot(store, root, root / "snapshots")
+            results = await validate_clients_async(snapshot, CORES.singbox, CORES.mihomo)
+            self.assertEqual(len(results), 14)
+            self.assertTrue(all(r["valid"] for r in results), results)
+
+            all_uris = (snapshot / "output/all_valid_proxies.txt").read_text(encoding="utf-8")
+            v2rayn_uris = (snapshot / "output/v2rayn.txt").read_text(encoding="utf-8")
+            self.assertIn("obfs=gecko", all_uris)
+            self.assertIn("obfs=gecko", v2rayn_uris)
+
+            sing_cfg = json.loads(
+                (snapshot / "output/converted/all_valid_proxies_singbox_config.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertTrue(
+                any(
+                    ob.get("type") == "hysteria2" and ob.get("obfs", {}).get("type") == "gecko"
+                    for ob in sing_cfg["outbounds"]
+                )
+            )
+
+            report = json.loads((snapshot / "output/conversion_report.json").read_text(encoding="utf-8"))
+            self.assertIn(
+                {
+                    "id": gecko.identity,
+                    "scheme": "hysteria2",
+                    "format": "clash",
+                    "reason": "mihomo supports only salamander Hysteria2 obfs",
+                },
+                report["output/converted/all_valid_proxies"],
+            )

@@ -108,3 +108,34 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(
             clash_proxy(parse_uri(VLESS + "?security=tls&flow=xtls-rprx-vision"))["flow"], "xtls-rprx-vision"
         )
+
+    def test_hysteria_client_specific_limits(self):
+        gecko = parse_uri("hysteria2://secret@example.com:443?obfs=gecko&obfs-password=pw")
+        self.assertEqual(singbox_outbound(gecko)["obfs"], {"type": "gecko", "password": "pw"})
+        with self.assertRaises(Unsupported):
+            clash_proxy(gecko)
+        clash, sing, report = convert([gecko])
+        self.assertEqual(clash["proxies"], [])
+        self.assertEqual(len([o for o in sing["outbounds"] if o["type"] == "hysteria2"]), 1)
+        self.assertEqual([item["format"] for item in report], ["clash"])
+
+        salamander = parse_uri("hysteria2://secret@example.com:443?obfs=salamander&obfs-password=pw")
+        self.assertEqual(singbox_outbound(salamander)["obfs"], {"type": "salamander", "password": "pw"})
+        self.assertEqual(clash_proxy(salamander)["obfs"], "salamander")
+
+        hy_norm = parse_uri("hysteria://example.com:443?auth=secret&upmbps=%2B50&downmbps=%2025%20")
+        sb_hy = singbox_outbound(hy_norm)
+        self.assertEqual((sb_hy["up_mbps"], sb_hy["down_mbps"]), (50, 25))
+        cl_hy = clash_proxy(hy_norm)
+        self.assertEqual((cl_hy["up"], cl_hy["down"]), ("50", "25"))
+
+        for bad_uri in (
+            "hysteria://example.com:443?auth=secret&upmbps=-5&downmbps=100",
+            "hysteria://example.com:443?auth=secret&upmbps=0&downmbps=100",
+        ):
+            bad = parse_uri(bad_uri)
+            with self.assertRaises(ValueError):
+                singbox_outbound(bad)
+            with self.assertRaises(ValueError):
+                clash_proxy(bad)
+            self.assertEqual(len(convert([bad])[2]), 2)
